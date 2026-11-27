@@ -53,8 +53,9 @@ actual object AppUpdaterPlatform {
         get() = currentOs != DesktopUpdaterOs.UNKNOWN && linuxInstallMethod != LinuxInstallMethod.FLATPAK
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = "NuvioMedia",
-        repo = "NuvioDesktop",
+        // Hanzi Lens fork: updates come from the fork's releases, never upstream's.
+        owner = "zollans",
+        repo = "nuviodesktop-hanzi-lens",
         channelBranch = null,
         includePrereleases = true,
         userAgent = "NuvioDesktop",

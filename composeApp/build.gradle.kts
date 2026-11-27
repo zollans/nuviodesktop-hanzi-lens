@@ -390,6 +390,16 @@ fun newestDirectory(root: File): File? =
         ?.listFiles(File::isDirectory)
         ?.maxByOrNull { semanticVersionSortKey(it.name) }
 
+// Hanzi Lens fork: fork builds are "<upstream version>.hanzi.N" (or "-hanzi.N" on a stable upstream
+// version), so each fork release ranks above the upstream build it is based on. N is HANZI_REVISION in
+// hanzi-release.properties; scripts/hanzi-release.sh sets it when it publishes.
+fun hanziLensVersionName(upstream: String): String {
+    val revision = Properties().apply {
+        rootProject.file("hanzi-release.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }.getProperty("HANZI_REVISION", "1").trim()
+    return upstream + (if ('-' in upstream) "." else "-") + "hanzi.$revision"
+}
+
 fun jpackageCompatibleVersion(version: String): String {
     val versionCore = version.substringBefore('-').substringBefore('+').trim()
     val parts = versionCore.split('.').filter { it.isNotBlank() }
@@ -464,7 +474,7 @@ val desktopReleaseVersionName = (
         ?: supabaseProps.getProperty("NUVIO_DESKTOP_VERSION_NAME")
         ?: desktopVersionProps.getProperty("VERSION_NAME")
         ?: "0.1.0"
-    ).trim()
+    ).trim().let(::hanziLensVersionName)
 require(desktopReleaseVersionName.isNotBlank()) {
     "Desktop version name must not be blank."
 }

@@ -48,7 +48,10 @@ Made in November 2026 on top of upstream `Dev` at `1ece6d7a` (after 0.1.39-alpha
 - Identity: app name *Nuvio Hanzi Lens*, bundle id `com.nuvio.media.desktop.hanzilens`, data in
   `~/Library/Application Support/Nuvio Hanzi Lens` and cache in `~/Library/Caches/Nuvio Hanzi Lens`, so it
   installs next to the official app. It registers no `nuvio://`/`stremio://` URL schemes (those stay with the
-  official app) and its in-app updater is off, so an upstream release can't replace it.
+  official app). Its in-app updater reads this repo's releases instead of upstream's, so an upstream release
+  can't replace it.
+- Releases: `hanzi-release.properties`, `scripts/hanzi-release.sh`, `scripts/hanzi-upstream.sh`, a version
+  suffix in `composeApp/build.gradle.kts` and the release source in `AppUpdaterPlatform.desktop.kt` (below).
 
 ## Build
 
@@ -66,6 +69,19 @@ The account backend and other public client values come from a gitignored `local
 
 `./scripts/build-macos-release-dmgs.sh --package-only --skip-intel` builds a DMG instead. Builds are ad hoc
 signed.
+
+## Releases and updates
+
+The in-app updater (Settings → Updates) reads this repo's GitHub releases (zollans/nuviodesktop-hanzi-lens).
+Fork versions are `<upstream version>.hanzi.N` (`-hanzi.N` on a stable upstream version), so each one ranks
+above the upstream build it is based on; N is `HANZI_REVISION` in `hanzi-release.properties`. The update is a
+DMG: quit the app and drag the new copy over the old one.
+
+    scripts/hanzi-upstream.sh            # new upstream commits on origin/Dev, and do they merge cleanly?
+    scripts/hanzi-upstream.sh --merge    # merge them locally, only when clean (exit 3 = conflicts)
+    scripts/hanzi-release.sh             # build the arm64 DMG, bump N, push, publish it as a GitHub release
+
+`hanzi-release.sh` pushes the branch only after a successful build, and does nothing when nothing has changed since the last release.
 
 To try the player without browsing to a title, start the app with
 `NUVIO_DESKTOP_SMOKE_PLAYER_URL=file:///path/to/video.mkv` (upstream's player smoke mode).
