@@ -175,6 +175,12 @@ static constexpr double kMaxVolumePercent = 200.0;
                           shadowOffset:(double)shadowOffset
                             shadowBlur:(double)shadowBlur;
 - (void)handleScriptMessage:(NSDictionary *)message;
+- (void)handleHanziMessage:(NSDictionary *)message;
+- (void)hanziPropertyChanged:(uint64_t)which;
+- (void)hanziStyleChanged;
+- (void)hanziSendInit;
+- (void)hanziApplySubVisibility;
+- (void)hanziPostToPage:(NSDictionary *)payload;
 - (void)startMpvEventDrain;
 - (void)applyVolumeSplit:(double)percent;
 - (void)scheduleMpvEventDrain;
@@ -1168,6 +1174,11 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     NSString *_appliedSubtitleAssOverride;
     NSString *_appliedSubtitleAssStyleOverride;
     BOOL _appliedSubtitleStripSdh;
+    // Hanzi Lens (fork): the controls page draws Chinese subtitles itself while it has taken over.
+    std::atomic_bool _hanziPageReady;
+    std::atomic_bool _hanziTakeover;
+    std::atomic_bool _hanziUserSubVisible;
+    BOOL _hanziPausedByLens;
 }
 
 - (instancetype)initWithHostView:(NSView *)hostView
@@ -1198,6 +1209,10 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     _mpvDrainStopped.store(false);
     _aoIsAvfoundation.store(false);
     _requestedVolumePercent.store(100.0);
+    _hanziPageReady.store(false);
+    _hanziTakeover.store(false);
+    _hanziUserSubVisible.store(true);
+    _hanziPausedByLens = NO;
     _javaVm = javaVm;
     _eventSink = eventSink;
     _eventMethod = eventMethod;
@@ -2079,6 +2094,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
         NSString *resultText = [jsResult isKindOfClass:[NSString class]] ? (NSString *)jsResult : @"unknown";
         if ([resultText isEqualToString:@"missing"]) {
             _controlsWebReady = NO;
+            _hanziPageReady.store(false);
             return;
         }
         if (_pendingControlsJson && [_pendingControlsJson isEqualToString:controlsJson]) {
@@ -2104,6 +2120,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     }
     [self deactivateRemoteCommands];
     _controlsWebReady = NO;
+    _hanziPageReady.store(false);
     _pendingControlsJson = nil;
     if (_mpvEventQueue) {
         dispatch_sync(_mpvEventQueue, ^{});
@@ -2197,6 +2214,12 @@ static void nuvioMpvWakeup(void *ctx) {
     _mpvDrainStopped.store(false);
     mpv_observe_property(mpv, 2, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(mpv, 3, "current-tracks/sub/codec", MPV_FORMAT_STRING);
+    // Hanzi Lens: subtitle text and tracks for the controls page (read when notified).
+    mpv_observe_property(mpv, 40, "sub-text", MPV_FORMAT_NONE);
+    mpv_observe_property(mpv, 41, "secondary-sub-text", MPV_FORMAT_NONE);
+    mpv_observe_property(mpv, 42, "sid", MPV_FORMAT_NONE);
+    mpv_observe_property(mpv, 43, "secondary-sid", MPV_FORMAT_NONE);
+    mpv_observe_property(mpv, 44, "track-list", MPV_FORMAT_NONE);
     mpv_set_wakeup_callback(mpv, nuvioMpvWakeup, (__bridge void *)self);
 }
 
@@ -2239,6 +2262,8 @@ static void nuvioMpvWakeup(void *ctx) {
                     }
                 } else if (event->reply_userdata == 3) {
                     [self syncSubtitleTrackOverride];
+                } else if (event->reply_userdata >= 40 && event->reply_userdata <= 44) {
+                    [self hanziPropertyChanged:event->reply_userdata];
                 }
                 break;
             }
@@ -2529,7 +2554,11 @@ static void nuvioMpvWakeup(void *ctx) {
 
 - (void)setSubtitleVisible:(BOOL)visible {
     if (!_mpv) return;
-    [self setStringProperty:"sub-visibility" value:visible ? @"yes" : @"no"];
+    _hanziUserSubVisible.store(visible);
+    [self hanziApplySubVisibility];
+    if (_hanziPageReady.load()) {
+        [self hanziPostToPage:@{ @"kind": @"visible", @"visible": @(visible) }];
+    }
 }
 
 - (void)setSubtitleDelayMs:(int)delayMs {
@@ -2550,6 +2579,7 @@ static void nuvioMpvWakeup(void *ctx) {
     [self setStringProperty:"sub-shadow-color" value:shadowColor];
     mpv_set_property(_mpv, "sub-shadow-offset", MPV_FORMAT_DOUBLE, &shadowOffset);
     mpv_set_property(_mpv, "sub-blur", MPV_FORMAT_DOUBLE, &shadowBlur);
+    [self hanziStyleChanged];
 }
 
 - (void)applySubtitleStyleWithTextColor:(NSString *)textColor
@@ -2623,6 +2653,7 @@ static void nuvioMpvWakeup(void *ctx) {
     _appliedSubtitleOutlineColor = resolvedOutlineColor;
     _appliedSubtitleOutlineSize = outline;
     _appliedSubtitleStripSdh = stripSdh;
+    [self hanziStyleChanged];
 }
 
 - (void)syncSubtitleTrackOverride {
@@ -2756,6 +2787,9 @@ static void nuvioMpvWakeup(void *ctx) {
     NSMutableArray<NSDictionary *> *tracks = [NSMutableArray array];
     long long count = [self int64Property:"track-list/count" fallback:0];
     int logicalIndex = 0;
+    // mpv marks the secondary subtitle (Hanzi Lens's hidden English line) as selected too.
+    BOOL isSubType = [wantedType isEqualToString:@"sub"];
+    NSString *primarySid = isSubType ? [self stringProperty:"sid" fallback:@"no"] : @"";
 
     for (long long index = 0; index < count; index++) {
         NSString *prefix = [NSString stringWithFormat:@"track-list/%lld", index];
@@ -2772,6 +2806,9 @@ static void nuvioMpvWakeup(void *ctx) {
         NSString *channels = [self trackStringAtIndex:index field:@"demux-channels"];
         long long channelCount = [self int64Property:[[prefix stringByAppendingString:@"/demux-channel-count"] UTF8String] fallback:0];
         BOOL selected = [self flagProperty:[[prefix stringByAppendingString:@"/selected"] UTF8String] fallback:NO];
+        if (isSubType && selected) {
+            selected = [primarySid isEqualToString:[NSString stringWithFormat:@"%lld", trackId]];
+        }
         BOOL forced = [self flagProperty:[[prefix stringByAppendingString:@"/forced"] UTF8String] fallback:NO];
         NSString *label = [self formatTrackTitleWithType:type
                                                    index:logicalIndex
@@ -2905,10 +2942,17 @@ static void nuvioMpvWakeup(void *ctx) {
 
     id rawValue = message[@"value"];
     NSNumber *value = [rawValue isKindOfClass:[NSNumber class]] ? rawValue : nil;
+    if ([type isEqualToString:@"hanziLens"]) {
+        [self handleHanziMessage:message];
+        return;
+    }
     if ([type isEqualToString:@"controlsReady"]) {
         _controlsWebReady = YES;
         [self flushPendingControlsJsonIfReady];
         [self syncControls];
+        if (_hanziPageReady.load()) {
+            [self hanziSendInit];
+        }
         return;
     }
     if ([type isEqualToString:@"selectSubtitleTrack"] && value) {
@@ -2957,6 +3001,196 @@ static void nuvioMpvWakeup(void *ctx) {
         }
     } else if ([type isEqualToString:@"scrubFinish"] && value) {
         [self seekToMilliseconds:(long long)llround(value.doubleValue)];
+    }
+}
+
+#pragma mark - Hanzi Lens (fork)
+
+// The controls page (hanzi-host.js + hanzi/overlay.html) draws Chinese text subtitles with pinyin, an
+// English line from the file's English track, and word lookup. This side feeds it mpv's subtitle text
+// and tracks, hides mpv's own rendering while the page draws, and carries out its few commands.
+
+static NSString *const kHanziLensSettingsKey = @"HanziLensSettings";
+
+- (NSDictionary *)hanziCue:(NSString *)prefix kind:(NSString *)kind {
+    NSString *text = [self stringProperty:[[prefix stringByAppendingString:@"-text"] UTF8String] fallback:@""];
+    double start = [self doubleProperty:[[prefix stringByAppendingString:@"-start"] UTF8String] fallback:NAN];
+    double end = [self doubleProperty:[[prefix stringByAppendingString:@"-end"] UTF8String] fallback:NAN];
+    return @{
+        @"kind": kind,
+        @"text": text ?: @"",
+        @"start": isfinite(start) ? @(start) : (id)[NSNull null],
+        @"end": isfinite(end) ? @(end) : (id)[NSNull null],
+    };
+}
+
+- (NSDictionary *)hanziTracksPayload {
+    NSMutableArray<NSDictionary *> *tracks = [NSMutableArray array];
+    long long count = [self int64Property:"track-list/count" fallback:0];
+    for (long long index = 0; index < count; index++) {
+        NSString *prefix = [NSString stringWithFormat:@"track-list/%lld", index];
+        NSString *type = [self stringProperty:[[prefix stringByAppendingString:@"/type"] UTF8String] fallback:@""];
+        if (![type isEqualToString:@"sub"]) continue;
+        long long trackId = [self int64Property:[[prefix stringByAppendingString:@"/id"] UTF8String] fallback:-1];
+        if (trackId < 0) continue;
+        [tracks addObject:@{
+            @"id": [NSString stringWithFormat:@"%lld", trackId],
+            @"lang": [self trackStringAtIndex:index field:@"lang"] ?: @"",
+            @"title": [self trackStringAtIndex:index field:@"title"] ?: @"",
+            @"codec": [self trackStringAtIndex:index field:@"codec"] ?: @"",
+            @"filename": [self trackStringAtIndex:index field:@"external-filename"] ?: @"",
+            @"external": @([self flagProperty:[[prefix stringByAppendingString:@"/external"] UTF8String] fallback:NO]),
+            @"forced": @([self flagProperty:[[prefix stringByAppendingString:@"/forced"] UTF8String] fallback:NO]),
+            @"default": @([self flagProperty:[[prefix stringByAppendingString:@"/default"] UTF8String] fallback:NO]),
+        }];
+    }
+    return @{
+        @"kind": @"tracks",
+        @"tracks": tracks,
+        @"sid": [self stringProperty:"sid" fallback:@"no"],
+        @"secondarySid": [self stringProperty:"secondary-sid" fallback:@"no"],
+    };
+}
+
+- (NSDictionary *)hanziStylePayload {
+    double outline = [self doubleProperty:"sub-outline-size" fallback:NAN];
+    if (!isfinite(outline)) outline = [self doubleProperty:"sub-border-size" fallback:3.0];
+    NSString *outlineColor = [self stringProperty:"sub-outline-color" fallback:@""];
+    if (outlineColor.length == 0) outlineColor = [self stringProperty:"sub-border-color" fallback:@"#FF000000"];
+    return @{
+        @"font": [self stringProperty:"sub-font" fallback:@""],
+        @"fontSize": @([self doubleProperty:"sub-font-size" fallback:55.0]),
+        @"scale": @([self doubleProperty:"sub-scale" fallback:1.0]),
+        @"scaleByWindow": @([self flagProperty:"sub-scale-by-window" fallback:YES]),
+        @"bold": @([self flagProperty:"sub-bold" fallback:NO]),
+        @"italic": @([self flagProperty:"sub-italic" fallback:NO]),
+        @"color": [self stringProperty:"sub-color" fallback:@"#FFFFFFFF"],
+        @"border": @(outline),
+        @"borderColor": outlineColor,
+        @"backColor": [self stringProperty:"sub-back-color" fallback:@"#00000000"],
+        @"borderStyle": [self stringProperty:"sub-border-style" fallback:@"outline-and-shadow"],
+        @"shadow": @([self doubleProperty:"sub-shadow-offset" fallback:0.0]),
+        @"blur": @([self doubleProperty:"sub-blur" fallback:0.0]),
+        @"spacing": @([self doubleProperty:"sub-spacing" fallback:0.0]),
+        @"alignX": [self stringProperty:"sub-align-x" fallback:@"center"],
+        @"alignY": [self stringProperty:"sub-align-y" fallback:@"bottom"],
+        @"marginX": @([self doubleProperty:"sub-margin-x" fallback:25.0]),
+        @"marginY": @([self doubleProperty:"sub-margin-y" fallback:22.0]),
+        @"pos": @([self doubleProperty:"sub-pos" fallback:100.0]),
+    };
+}
+
+- (void)hanziPostToPage:(NSDictionary *)payload {
+    NSData *data = payload ? [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil] : nil;
+    if (!data) return;
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!json) return;
+    NSString *script = [NSString stringWithFormat:@"window.nuvioHanziNative&&window.nuvioHanziNative(%@)", json];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_webView || !self->_hanziPageReady.load()) return;
+        [self->_webView evaluateJavaScript:script completionHandler:nil];
+    });
+}
+
+/** Builds a payload on the mpv drain queue (off the main thread) and posts it to the page. */
+- (void)hanziPostBuilt:(NSDictionary *(^)(void))build {
+    dispatch_queue_t queue = _mpvDrainQueue;
+    if (!queue) return;
+    dispatch_async(queue, ^{
+        if (self->_mpvDrainStopped.load() || !self->_mpv || !self->_hanziPageReady.load()) return;
+        NSDictionary *payload = build();
+        [self hanziPostToPage:payload];
+    });
+}
+
+- (void)hanziPropertyChanged:(uint64_t)which {
+    // Called on the drain queue.
+    if (!_hanziPageReady.load()) return;
+    NSDictionary *payload = nil;
+    if (which == 40) {
+        payload = [self hanziCue:@"sub" kind:@"sub"];
+    } else if (which == 41) {
+        payload = [self hanziCue:@"secondary-sub" kind:@"secondary"];
+    } else {
+        payload = [self hanziTracksPayload];
+    }
+    [self hanziPostToPage:payload];
+}
+
+- (void)hanziStyleChanged {
+    if (!_hanziPageReady.load()) return;
+    [self hanziPostBuilt:^NSDictionary * {
+        return @{ @"kind": @"style", @"style": [self hanziStylePayload] };
+    }];
+}
+
+- (NSDictionary *)hanziStoredSettings {
+    NSString *json = [[NSUserDefaults standardUserDefaults] stringForKey:kHanziLensSettingsKey];
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
+}
+
+- (void)hanziSendInit {
+    NSDictionary *settings = [self hanziStoredSettings];
+    BOOL visible = _hanziUserSubVisible.load();
+    [self hanziPostBuilt:^NSDictionary * {
+        return @{
+            @"kind": @"init",
+            @"settings": settings,
+            @"visible": @(visible),
+            @"style": [self hanziStylePayload],
+            @"tracks": [self hanziTracksPayload],
+            @"sub": [self hanziCue:@"sub" kind:@"sub"],
+            @"secondary": [self hanziCue:@"secondary-sub" kind:@"secondary"],
+        };
+    }];
+}
+
+- (void)hanziApplySubVisibility {
+    if (!_mpv) return;
+    BOOL show = _hanziUserSubVisible.load() && !_hanziTakeover.load();
+    [self setStringProperty:"sub-visibility" value:show ? @"yes" : @"no"];
+}
+
+- (void)handleHanziMessage:(NSDictionary *)message {
+    NSString *op = [message[@"op"] isKindOfClass:[NSString class]] ? message[@"op"] : @"";
+    NSDictionary *data = [message[@"data"] isKindOfClass:[NSDictionary class]] ? message[@"data"] : @{};
+    if ([op isEqualToString:@"hello"]) {
+        _hanziPageReady.store(true);
+        [self hanziSendInit];
+    } else if ([op isEqualToString:@"takeover"]) {
+        BOOL on = [data[@"on"] respondsToSelector:@selector(boolValue)] && [data[@"on"] boolValue];
+        _hanziTakeover.store(on);
+        [self hanziApplySubVisibility];
+        // While the page draws, mpv's rendering of the secondary (English) line stays hidden too.
+        [self setStringProperty:"secondary-sub-visibility" value:on ? @"no" : @"yes"];
+    } else if ([op isEqualToString:@"setSecondary"]) {
+        id rawId = data[@"id"];
+        NSString *trackId = [rawId isKindOfClass:[NSString class]] ? rawId : @"no";
+        if (_hanziTakeover.load() || [trackId isEqualToString:@"no"]) {
+            [self setStringProperty:"secondary-sid" value:trackId];
+        }
+    } else if ([op isEqualToString:@"pause"]) {
+        if (![self rawIsPaused]) {
+            [self setPaused:YES];
+            _hanziPausedByLens = YES;
+            [self sendPlayerEvent:@"setPlaybackStateQuiet" value:0.0];
+        }
+    } else if ([op isEqualToString:@"resume"]) {
+        BOOL keepPaused = [data[@"keepPaused"] respondsToSelector:@selector(boolValue)] && [data[@"keepPaused"] boolValue];
+        if (_hanziPausedByLens && !keepPaused && [self rawIsPaused]) {
+            [self setPaused:NO];
+            [self sendPlayerEvent:@"setPlaybackStateQuiet" value:1.0];
+        }
+        _hanziPausedByLens = NO;
+    } else if ([op isEqualToString:@"saveSettings"]) {
+        NSDictionary *settings = [data[@"settings"] isKindOfClass:[NSDictionary class]] ? data[@"settings"] : nil;
+        NSData *json = settings ? [NSJSONSerialization dataWithJSONObject:settings options:0 error:nil] : nil;
+        if (json) {
+            NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+            [[NSUserDefaults standardUserDefaults] setObject:text forKey:kHanziLensSettingsKey];
+        }
     }
 }
 

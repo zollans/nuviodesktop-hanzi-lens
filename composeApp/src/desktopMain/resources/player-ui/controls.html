@@ -313,6 +313,28 @@
             <section class="subtitle-rail subtitle-style-rail" id="subtitleStyleRail" hidden>
               <div class="subtitle-rail-title" id="subtitleStyleRailTitle">Style</div>
               <div class="style-panel" id="subtitleStylePanel">
+                <div class="style-card hanzi-lens-card" id="hanziLensSection" hidden>
+                  <div class="style-section">
+                    <span class="style-label hanzi-lens-title">Hanzi Lens</span>
+                    <span class="stream-subtitle hanzi-lens-hint">Pinyin, an English line and word lookup on Chinese subtitles</span>
+                  </div>
+                  <div class="style-section style-toggle-section">
+                    <span class="style-label">Hanzi Lens</span>
+                    <button class="panel-button" id="hanziLensToggle" type="button">On</button>
+                  </div>
+                  <div class="style-section style-toggle-section">
+                    <span class="style-label">Pinyin</span>
+                    <button class="panel-button" id="hanziPinyinToggle" type="button">On</button>
+                  </div>
+                  <div class="style-section style-toggle-section">
+                    <span class="style-label">English line</span>
+                    <button class="panel-button" id="hanziEnglishToggle" type="button">On</button>
+                  </div>
+                  <div class="style-section style-toggle-section">
+                    <span class="style-label">Word lookup (click)</span>
+                    <button class="panel-button" id="hanziLookupToggle" type="button">On</button>
+                  </div>
+                </div>
                 <div class="style-card">
                   <div class="style-section">
                     <span class="style-label" id="subtitleDelayLabel">Subtitle Delay</span>
@@ -597,5 +619,6 @@
   <script src="loading-indicator.js"></script>
   <script src="party.js"></script>
   <script src="controls.js"></script>
+  <script src="hanzi-host.js"></script>
 </body>
 </html>

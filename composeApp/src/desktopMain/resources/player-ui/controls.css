@@ -3808,3 +3808,36 @@ svg {
   align-items: center;
   gap: 6px;
 }
+
+/* Hanzi Lens (fork): the overlay iframe over the video, and its switches in the subtitle style rail. */
+#hanziLensFrame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  z-index: 8;
+}
+.player.native-resizing #hanziLensFrame {
+  visibility: hidden;
+}
+.player.hanzi-hover,
+.player.hanzi-hover * {
+  cursor: pointer !important;
+}
+.player.hanzi-card-open .pause-metadata-overlay {
+  display: none !important;
+}
+.hanzi-lens-card {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.hanzi-lens-card .hanzi-lens-title {
+  font-weight: 700;
+}
+.hanzi-lens-card .style-toggle-section .style-label {
+  min-width: 150px;
+}

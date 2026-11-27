@@ -1,0 +1,5 @@
+/* Hanzi Lens in Nuvio: overrides for the IINA overlay styles. */
+html, body { background: transparent !important; overflow: hidden; }
+/* No dictionary sidebar or starred-word list in this build: hide the buttons that lead there. */
+.card .ft .btn { display: none !important; }
+.card .tools .ib:nth-child(2) { display: none !important; }

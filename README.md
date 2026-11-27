@@ -12,6 +12,8 @@
 
 </div>
 
+> **Hanzi Lens fork (unofficial):** this branch adds pinyin, an English line and word lookup to Chinese subtitles in the macOS player, and installs as a separate app. See [HANZI-LENS.md](HANZI-LENS.md).
+
 ## ⚠️ Alpha Software - Slow Development - Testers Only
 
 Nuvio Desktop is currently in alpha and is intended only for testers. It is under development and is not suitable for daily use.

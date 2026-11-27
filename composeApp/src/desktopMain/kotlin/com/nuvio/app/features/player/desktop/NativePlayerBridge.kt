@@ -320,6 +320,7 @@ internal object NativePlayerBridge {
             "party.css" to readResourceBytes("/player-ui/party.css"),
             "party.js" to readResourceBytes("/player-ui/party.js"),
             "loading-indicator.js" to readResourceBytes("/player-ui/loading-indicator.js"),
+            "hanzi-host.js" to readResourceBytes("/player-ui/hanzi-host.js"),
             "fonts/jetbrains_sans_regular.ttf" to readResourceBytes(
                 "/composeResources/nuvio.composeapp.generated.resources/font/jetbrains_sans_regular.ttf",
             ),
@@ -330,11 +331,31 @@ internal object NativePlayerBridge {
                 "/composeResources/nuvio.composeapp.generated.resources/font/jetbrains_sans_bold.ttf",
             ),
         )
+        if (DesktopHostOs.current == DesktopHostOs.MACOS) {
+            // Hanzi Lens (fork): the overlay page and its dictionary. Only the macOS bridge feeds it,
+            // so the other platforms skip the ~15 MB of data.
+            hanziLensPageFiles.forEach { name ->
+                files["hanzi/$name"] = readResourceBytes("/player-ui/hanzi/$name")
+            }
+        }
         val root = DesktopCache.installVersionedFiles("player-ui", files).toFile()
         return ControlsPageAssets(
             url = root.resolve("controls.html").toURI().toASCIIString(),
         )
     }
+
+    private val hanziLensPageFiles = listOf(
+        "overlay.html",
+        "overlay.css",
+        "overlay.js",
+        "nuvio-shim.js",
+        "nuvio-overlay.css",
+        "lib/common.js",
+        "lib/dict.js",
+        "lib/to-jyutping.js",
+        "data/words.js",
+        "data/chars.js",
+    )
 
     private fun nativePlayerFontFaces(): String =
         """
