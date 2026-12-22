@@ -5,6 +5,8 @@ import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.catalog.CatalogPage
+import com.nuvio.app.features.addons.canBeRequestedWith
+import com.nuvio.app.features.addons.requiredGenreDefault
 import com.nuvio.app.features.catalog.fetchCatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
@@ -55,9 +57,13 @@ object HomeRepository {
     private var lastPublishedCatalogHeroEmpty: Boolean = true
     private var lastErrorMessage: String? = null
 
-    fun refresh(addons: List<ManagedAddon>, force: Boolean = false) {
+    fun refresh(
+        addons: List<ManagedAddon>,
+        force: Boolean = false,
+        definitions: List<HomeCatalogDefinition>? = null,
+    ) {
         val activeAddons = addons.enabledAddons()
-        val requests = buildHomeCatalogDefinitions(activeAddons)
+        val requests = definitions ?: buildHomeCatalogDefinitions(activeAddons)
         currentDefinitions = requests
         val requestCacheKeys = requests.mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
         cachedSections = cachedSections.filterKeys(requestCacheKeys::contains)
@@ -328,6 +334,7 @@ object HomeRepository {
             manifestUrl = manifestUrl,
             type = type,
             catalogId = catalogId,
+            genre = genre,
             maxItems = if (isDesktop) DESKTOP_HOME_ROW_ITEM_LIMIT else HOME_CATALOG_PREVIEW_FETCH_LIMIT,
             forceRefresh = forceRefresh,
         )
@@ -342,6 +349,7 @@ object HomeRepository {
                     manifestUrl = manifestUrl,
                     contentType = type,
                     catalogId = catalogId,
+                    genre = genre,
                     supportsPagination = supportsPagination,
                 ),
                 items = emptyList(),
@@ -359,6 +367,7 @@ object HomeRepository {
                 manifestUrl = manifestUrl,
                 contentType = type,
                 catalogId = catalogId,
+                genre = genre,
                 supportsPagination = supportsPagination,
             ),
             items = items,
@@ -394,6 +403,7 @@ object HomeRepository {
                 manifestUrl = manifestUrl,
                 type = type,
                 catalogId = catalogId,
+                genre = genre,
                 skip = nextSkip,
                 maxItems = DESKTOP_HOME_ROW_ITEM_LIMIT - loadedItemCount - items.size,
                 forceRefresh = forceRefresh,
@@ -563,11 +573,14 @@ object HomeRepository {
             else -> {
                 val catalogSource = addonCatalogSource() ?: return emptyList()
                 val resolvedCatalog = addons.findCollectionCatalog(catalogSource) ?: return emptyList()
+                val genre = catalogSource.genre?.takeIf { it.isNotBlank() }
+                    ?: resolvedCatalog.catalog.requiredGenreDefault()
+                if (!resolvedCatalog.catalog.canBeRequestedWith(genre)) return emptyList()
                 fetchCatalogPage(
                     manifestUrl = resolvedCatalog.addon.manifestUrl,
                     type = catalogSource.type,
                     catalogId = catalogSource.catalogId,
-                    genre = catalogSource.genre,
+                    genre = genre,
                     maxItems = HOME_COLLECTION_HERO_SOURCE_ITEM_LIMIT,
                     forceRefresh = forceRefresh,
                 )

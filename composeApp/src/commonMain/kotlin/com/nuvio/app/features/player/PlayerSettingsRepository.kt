@@ -43,10 +43,12 @@ data class PlayerSettingsUiState(
     val holdToSpeedEnabled: Boolean = true,
     val holdToSpeedValue: Float = 2f,
     val touchGesturesEnabled: Boolean = true,
+    val rememberBrightness: Boolean = false,
     val externalPlayerEnabled: Boolean = false,
     val externalPlayerForwardSubtitles: Boolean = false,
     val externalPlayerSendSkipSegments: Boolean = false,
     val externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId(),
+    val externalPlayerApp: ExternalPlayerApp? = null,
     val preferredAudioLanguage: String = AudioLanguageOption.DEVICE,
     val secondaryPreferredAudioLanguage: String? = null,
     val preferredSubtitleLanguage: String = SubtitleLanguageOption.NONE,
@@ -72,6 +74,7 @@ data class PlayerSettingsUiState(
     val audioOutputChannels: AudioOutputChannels = AudioOutputChannels.default,
     val maintainOriginalAudioOnDownmix: Boolean = true,
     val centerMixLevelDb: Int = 0,
+    val nightMode: NightMode = NightMode.OFF,
     val decoderPriority: Int = 1,
     val mapDV7ToHevc: Boolean = false,
     val tunnelingEnabled: Boolean = false,
@@ -106,6 +109,8 @@ data class PlayerSettingsUiState(
     val nextEpisodeThresholdPercent: Float = 99f,
     val nextEpisodeThresholdMinutesBeforeEnd: Float = 2f,
     val preloadNextEpisodeSources: Boolean = false,
+    val stillWatchingEnabled: Boolean = false,
+    val stillWatchingEpisodeThreshold: Int = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD,
     val useLibass: Boolean = true,
     val libassRenderType: String = "CUES",
     val libassRenderScale: String = "FULL",
@@ -127,7 +132,10 @@ data class PlayerSettingsUiState(
     val iosGamma: Int = 0,
     val nvidiaRtxSuperResolutionEnabled: Boolean = false,
     val nvidiaRtxHdrEnabled: Boolean = false,
-)
+) {
+    internal fun canOpenExternally(headers: Map<String, String>?): Boolean =
+        !isDesktop || externalPlayerApp?.acceptsHeaders(headers) == true
+}
 
 /** How many further sources falling back may try after the auto-selected one fails, by default and at most. */
 const val DEFAULT_SOURCE_FALLBACK_MAX_SOURCES = 3
@@ -161,8 +169,10 @@ object PlayerSettingsRepository {
     private var holdToSpeedEnabled = true
     private var holdToSpeedValue = 2f
     private var touchGesturesEnabled = true
+    private var rememberBrightness = false
     private var externalPlayerEnabled = false
     private var externalPlayerForwardSubtitles = false
+    private var externalPlayerApp: ExternalPlayerApp? = null
     private var externalPlayerSendSkipSegments = false
     private var externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId()
     private var preferredAudioLanguage = AudioLanguageOption.DEVICE
@@ -190,6 +200,7 @@ object PlayerSettingsRepository {
     private var audioOutputChannels = AudioOutputChannels.default
     private var maintainOriginalAudioOnDownmix = true
     private var centerMixLevelDb = 0
+    private var nightMode = NightMode.OFF
     private var decoderPriority = 1
     private var mapDV7ToHevc = false
     private var tunnelingEnabled = false
@@ -224,6 +235,8 @@ object PlayerSettingsRepository {
     private var nextEpisodeThresholdPercent = 99f
     private var nextEpisodeThresholdMinutesBeforeEnd = 2f
     private var preloadNextEpisodeSources = false
+    private var stillWatchingEnabled = false
+    private var stillWatchingEpisodeThreshold = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
     private var useLibass = true
     private var libassRenderType = "OVERLAY_OPEN_GL"
     private var libassRenderScale = "FULL"
@@ -266,8 +279,10 @@ object PlayerSettingsRepository {
         holdToSpeedEnabled = true
         holdToSpeedValue = 2f
         touchGesturesEnabled = true
+        rememberBrightness = false
         externalPlayerEnabled = false
         externalPlayerForwardSubtitles = false
+        externalPlayerApp = null
         externalPlayerSendSkipSegments = false
         externalPlayerId = ExternalPlayerPlatform.defaultPlayerId()
         preferredAudioLanguage = AudioLanguageOption.DEVICE
@@ -295,6 +310,7 @@ object PlayerSettingsRepository {
         audioOutputChannels = AudioOutputChannels.default
         maintainOriginalAudioOnDownmix = true
         centerMixLevelDb = 0
+        nightMode = NightMode.OFF
         decoderPriority = 1
         mapDV7ToHevc = false
         tunnelingEnabled = false
@@ -330,6 +346,8 @@ object PlayerSettingsRepository {
         nextEpisodeThresholdPercent = 99f
         nextEpisodeThresholdMinutesBeforeEnd = 2f
         preloadNextEpisodeSources = false
+        stillWatchingEnabled = false
+        stillWatchingEpisodeThreshold = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
         useLibass = true
         libassRenderType = "OVERLAY_OPEN_GL"
         libassRenderScale = "FULL"
@@ -367,6 +385,7 @@ object PlayerSettingsRepository {
         holdToSpeedEnabled = PlayerSettingsStorage.loadHoldToSpeedEnabled() ?: true
         holdToSpeedValue = PlayerSettingsStorage.loadHoldToSpeedValue() ?: 2f
         touchGesturesEnabled = PlayerSettingsStorage.loadTouchGesturesEnabled() ?: true
+        rememberBrightness = PlayerSettingsStorage.loadRememberBrightness() ?: false
         externalPlayerEnabled = if (AppFeaturePolicy.externalPlayerSupported) {
             PlayerSettingsStorage.loadExternalPlayerEnabled() ?: false
         } else {
@@ -377,9 +396,16 @@ object PlayerSettingsRepository {
         } else {
             false
         }
-        externalPlayerSendSkipSegments = PlayerSettingsStorage.loadExternalPlayerSendSkipSegments() ?: false
+        externalPlayerSendSkipSegments = !isDesktop && PlayerSettingsStorage.loadExternalPlayerSendSkipSegments() == true
         externalPlayerId = PlayerSettingsStorage.loadExternalPlayerId()
             ?: ExternalPlayerPlatform.defaultPlayerId()
+        if (isDesktop) {
+            val installed = ExternalPlayerPlatform.availablePlayers()
+            val selected = installed.firstOrNull { it.id == externalPlayerId }
+            if (selected == null) externalPlayerEnabled = false
+            externalPlayerApp = selected ?: installed.firstOrNull()
+            externalPlayerId = externalPlayerApp?.id
+        }
         preferredAudioLanguage =
             normalizeLanguageCode(PlayerSettingsStorage.loadPreferredAudioLanguage())
                 ?: AudioLanguageOption.DEVICE
@@ -413,7 +439,11 @@ object PlayerSettingsRepository {
                 ?: SubtitleStyleState.DEFAULT.useForcedSubtitles,
             showOnlyPreferredLanguages = PlayerSettingsStorage.loadSubtitleShowOnlyPreferredLanguages()
                 ?: SubtitleStyleState.DEFAULT.showOnlyPreferredLanguages,
-            appearance = decodeSubtitleAppearance(PlayerSettingsStorage.loadSubtitleAppearance()),
+            appearance = decodeSubtitleAppearance(PlayerSettingsStorage.loadSubtitleAppearance()).let { saved ->
+                val fontId = SubtitleFonts.currentId(saved.fontId)
+                if (fontId == saved.fontId) saved
+                else saved.copy(fontId = fontId).also { PlayerSettingsStorage.saveSubtitleAppearance(it.encode()) }
+            },
         )
         assSubtitleStyle = decodeAssSubtitleStyle(PlayerSettingsStorage.loadAssSubtitleStyle())
         streamReuseLastLinkEnabled = PlayerSettingsStorage.loadStreamReuseLastLinkEnabled() ?: false
@@ -445,6 +475,7 @@ object PlayerSettingsRepository {
         maintainOriginalAudioOnDownmix = PlayerSettingsStorage.loadMaintainOriginalAudioOnDownmix() ?: true
         centerMixLevelDb = (PlayerSettingsStorage.loadCenterMixLevelDb() ?: 0)
             .coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
+        nightMode = NightMode.fromSettingValue(PlayerSettingsStorage.loadNightMode())
         decoderPriority = PlayerSettingsStorage.loadDecoderPriority() ?: 1
         mapDV7ToHevc = PlayerSettingsStorage.loadMapDV7ToHevc() ?: false
         tunnelingEnabled = PlayerSettingsStorage.loadTunnelingEnabled() ?: false
@@ -517,6 +548,10 @@ object PlayerSettingsRepository {
         nextEpisodeThresholdPercent = PlayerSettingsStorage.loadNextEpisodeThresholdPercent() ?: 99f
         nextEpisodeThresholdMinutesBeforeEnd = PlayerSettingsStorage.loadNextEpisodeThresholdMinutesBeforeEnd() ?: 2f
         preloadNextEpisodeSources = PlayerSettingsStorage.loadPreloadNextEpisodeSources() ?: false
+        stillWatchingEnabled = PlayerSettingsStorage.loadStillWatchingEnabled() ?: false
+        stillWatchingEpisodeThreshold = (
+            PlayerSettingsStorage.loadStillWatchingEpisodeThreshold() ?: DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
+        ).coerceIn(MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD)
         useLibass = PlayerSettingsStorage.loadUseLibass() ?: true
         libassRenderType = PlayerSettingsStorage.loadLibassRenderType() ?: "CUES"
         libassRenderScale = PlayerSettingsStorage.loadLibassRenderScale() ?: "FULL"
@@ -624,10 +659,24 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveTouchGesturesEnabled(enabled)
     }
 
+    fun setRememberBrightness(enabled: Boolean) {
+        ensureLoaded()
+        if (rememberBrightness == enabled) return
+        rememberBrightness = enabled
+        publish()
+        PlayerSettingsStorage.saveRememberBrightness(enabled)
+    }
+
     fun setExternalPlayerEnabled(enabled: Boolean) {
         ensureLoaded()
         val normalizedEnabled = enabled && AppFeaturePolicy.externalPlayerSupported
-        if (normalizedEnabled && externalPlayerId.isNullOrBlank()) {
+        if (normalizedEnabled && isDesktop) {
+            val installed = ExternalPlayerPlatform.availablePlayers()
+            val player = if (externalPlayerId == null) installed.firstOrNull() else installed.find { it.id == externalPlayerId }
+            externalPlayerApp = player ?: return
+            externalPlayerId = player.id
+            PlayerSettingsStorage.saveExternalPlayerId(player.id)
+        } else if (normalizedEnabled && externalPlayerId.isNullOrBlank()) {
             externalPlayerId = ExternalPlayerPlatform.defaultPlayerId()
                 ?: ExternalPlayerPlatform.availablePlayers().firstOrNull()?.id
             PlayerSettingsStorage.saveExternalPlayerId(externalPlayerId)
@@ -647,6 +696,9 @@ object PlayerSettingsRepository {
         ensureLoaded()
         val normalized = playerId?.takeIf { it.isNotBlank() }
         if (externalPlayerId == normalized) return
+        if (isDesktop) {
+            externalPlayerApp = ExternalPlayerPlatform.availablePlayers().firstOrNull { it.id == normalized }
+        }
         externalPlayerId = normalized
         publish()
         PlayerSettingsStorage.saveExternalPlayerId(normalized)
@@ -694,6 +746,7 @@ object PlayerSettingsRepository {
         val normalized = normalizeLanguageCode(language) ?: SubtitleLanguageOption.NONE
         if (preferredSubtitleLanguage == normalized) return
         preferredSubtitleLanguage = normalized
+        clearShowOnlyPreferredWithoutLanguage()
         publish()
         PlayerSettingsStorage.savePreferredSubtitleLanguage(normalized)
     }
@@ -703,8 +756,16 @@ object PlayerSettingsRepository {
         val normalized = normalizeLanguageCode(language)
         if (secondaryPreferredSubtitleLanguage == normalized) return
         secondaryPreferredSubtitleLanguage = normalized
+        clearShowOnlyPreferredWithoutLanguage()
         publish()
         PlayerSettingsStorage.saveSecondaryPreferredSubtitleLanguage(normalized)
+    }
+
+    private fun clearShowOnlyPreferredWithoutLanguage() {
+        if (!subtitleStyle.showOnlyPreferredLanguages) return
+        if (hasPreferredSubtitleLanguage(preferredSubtitleLanguage, secondaryPreferredSubtitleLanguage)) return
+        subtitleStyle = subtitleStyle.copy(showOnlyPreferredLanguages = false)
+        PlayerSettingsStorage.saveSubtitleShowOnlyPreferredLanguages(false)
     }
 
     fun setSubtitleStyle(style: SubtitleStyleState) {
@@ -907,6 +968,14 @@ object PlayerSettingsRepository {
         centerMixLevelDb = clamped
         publish()
         PlayerSettingsStorage.saveCenterMixLevelDb(clamped)
+    }
+
+    fun setNightMode(mode: NightMode) {
+        ensureLoaded()
+        if (nightMode == mode) return
+        nightMode = mode
+        publish()
+        PlayerSettingsStorage.saveNightMode(mode.settingValue)
     }
 
     fun setDecoderPriority(priority: Int) {
@@ -1219,6 +1288,23 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.savePreloadNextEpisodeSources(enabled)
     }
 
+    fun setStillWatchingEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (stillWatchingEnabled == enabled) return
+        stillWatchingEnabled = enabled
+        publish()
+        PlayerSettingsStorage.saveStillWatchingEnabled(enabled)
+    }
+
+    fun setStillWatchingEpisodeThreshold(threshold: Int) {
+        ensureLoaded()
+        val clamped = threshold.coerceIn(MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD)
+        if (stillWatchingEpisodeThreshold == clamped) return
+        stillWatchingEpisodeThreshold = clamped
+        publish()
+        PlayerSettingsStorage.saveStillWatchingEpisodeThreshold(clamped)
+    }
+
     fun setUseLibass(enabled: Boolean) {
         ensureLoaded()
         if (useLibass == enabled) return
@@ -1443,10 +1529,13 @@ object PlayerSettingsRepository {
             holdToSpeedEnabled = holdToSpeedEnabled,
             holdToSpeedValue = holdToSpeedValue,
             touchGesturesEnabled = touchGesturesEnabled,
+            rememberBrightness = rememberBrightness,
             externalPlayerEnabled = externalPlayerEnabled && AppFeaturePolicy.externalPlayerSupported,
-            externalPlayerForwardSubtitles = externalPlayerForwardSubtitles && AppFeaturePolicy.externalPlayerSupported,
+            externalPlayerForwardSubtitles = externalPlayerForwardSubtitles &&
+                externalPlayerApp?.supportsPlaybackOptions != false && AppFeaturePolicy.externalPlayerSupported,
             externalPlayerSendSkipSegments = externalPlayerSendSkipSegments,
             externalPlayerId = externalPlayerId,
+            externalPlayerApp = externalPlayerApp,
             preferredAudioLanguage = preferredAudioLanguage,
             secondaryPreferredAudioLanguage = secondaryPreferredAudioLanguage,
             preferredSubtitleLanguage = preferredSubtitleLanguage,
@@ -1476,6 +1565,7 @@ object PlayerSettingsRepository {
             audioOutputChannels = audioOutputChannels,
             maintainOriginalAudioOnDownmix = maintainOriginalAudioOnDownmix,
             centerMixLevelDb = centerMixLevelDb,
+            nightMode = nightMode,
             decoderPriority = decoderPriority,
             mapDV7ToHevc = mapDV7ToHevc,
             tunnelingEnabled = tunnelingEnabled,
@@ -1510,6 +1600,8 @@ object PlayerSettingsRepository {
             nextEpisodeThresholdPercent = nextEpisodeThresholdPercent,
             nextEpisodeThresholdMinutesBeforeEnd = nextEpisodeThresholdMinutesBeforeEnd,
             preloadNextEpisodeSources = preloadNextEpisodeSources,
+            stillWatchingEnabled = stillWatchingEnabled,
+            stillWatchingEpisodeThreshold = stillWatchingEpisodeThreshold,
             useLibass = useLibass,
             libassRenderType = libassRenderType,
             libassRenderScale = libassRenderScale,
