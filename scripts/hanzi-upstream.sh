@@ -29,7 +29,7 @@ if [[ "$new" -eq 0 ]]; then
   exit 0
 fi
 echo "$new new upstream commit(s) on $UPSTREAM:"
-git log --oneline --no-decorate "HEAD..$UPSTREAM" | head -30
+git log --oneline --no-decorate -30 "HEAD..$UPSTREAM"
 
 if ! out=$(git merge-tree --write-tree --name-only HEAD "$UPSTREAM"); then
   echo "STATUS: conflicts merging $UPSTREAM into $BRANCH, in:"
